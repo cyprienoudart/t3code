@@ -23,7 +23,7 @@ These hold the restart:
 
 - A thread that is working, or has messages queued. A paused queue does not.
 - A subagent or background command the agent waits for. A dev server it left running does not.
-- A thread waiting for your approval or answer. A restart would end the question and the thread would not continue by itself, so answer it or choose **Restart now**.
+- A thread waiting for your approval, answer or secret. A restart would end the request and the thread would not continue by itself, so answer it or choose **Restart now**.
 
 Commands you run yourself in a T3 Code terminal do not hold the restart. If you stop the server before the update installs, start the update again.
 
