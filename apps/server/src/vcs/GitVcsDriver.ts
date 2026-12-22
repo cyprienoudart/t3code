@@ -1181,18 +1181,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       Effect.mapError(effect, indexBackupError("GitVcsDriver.checkpoints.backUpIndex", input.cwd)),
   );
 
-  /** False when the checkpoint has no backup. */
   const putIndexBack = Effect.fn("GitVcsDriver.checkpoints.putIndexBack")(
     function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
       const { index, backup } = yield* resolveIndexBackup(input);
-      if (!(yield* fileSystem.exists(backup))) return false;
+      if (!(yield* fileSystem.exists(backup))) return;
       // Hold Git's own lock, so a Git command running now is not overwritten.
       yield* Effect.acquireUseRelease(
         fileSystem.writeFileString(`${index}.lock`, "", { flag: "wx" }),
         () => fileSystem.rename(backup, index),
         () => fileSystem.remove(`${index}.lock`, { force: true }).pipe(Effect.ignore),
       );
-      return true;
     },
     (effect, input) =>
       Effect.mapError(effect, indexBackupError("GitVcsDriver.checkpoints.putIndexBack", input.cwd)),
@@ -2926,6 +2924,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       };
       const sparseCheckout = configEnabled("core.sparsecheckout");
       const ignoreCase = configEnabled("core.ignorecase");
+      // A backed-up split index still needs the shared index these writes would otherwise expire.
+      const indexWrite = [...longPaths, "-c", "splitIndex.sharedIndexExpire=never"];
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
         Effect.mapError(
@@ -2945,7 +2945,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "reset", "--quiet", "--", ...scope],
+          args: [...indexWrite, "reset", "--quiet", "--", ...scope],
         });
       });
       let mutationStarted = false;
@@ -2958,7 +2958,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
-        const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
+        const restore = [...indexWrite, "restore", "--source", commitOid, "--worktree", "--staged"];
         // restore leaves skip-worktree paths alone. Outside a sparse checkout every such bit was
         // set by hand and capture recorded the file, so override them all.
         const restoreAll = execute({
@@ -3114,7 +3114,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
       }
-      if (input.withIndex !== true || !(yield* putIndexBack(input))) yield* resetIndex;
+      yield* resetIndex;
+      if (input.withIndex === true) yield* putIndexBack(input);
       if (!(yield* hasGitlinks(input.cwd))) return true;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
