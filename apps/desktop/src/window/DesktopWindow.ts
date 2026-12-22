@@ -948,6 +948,7 @@ export const make = Effect.gen(function* () {
       }
     });
 
+    let concealing = false;
     const quitShortcutHandler = makeQuitShortcutHandler({
       platform: environment.platform,
       getMode: () =>
@@ -968,11 +969,12 @@ export const make = Effect.gen(function* () {
       },
       // Hold focus until shortcut release so remaining repeats cannot reach the next app.
       concealWindow: () => {
+        concealing = true;
         void runPromise(
           workingAgents.pipe(
             Effect.map((agents) => {
-              // The quit dialog opens over this window.
-              if (agents > 0) return;
+              // The quit dialog opens over this window. After the release it may already be open.
+              if (agents > 0 || !concealing) return;
               concealPendingQuitWindow(window);
               for (const popout of threadPopouts.values()) {
                 concealPendingQuitWindow(popout);
@@ -982,6 +984,7 @@ export const make = Effect.gen(function* () {
         );
       },
       quit: () => {
+        concealing = false;
         void runPromise(electronApp.quit);
       },
     });
