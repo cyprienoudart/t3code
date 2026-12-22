@@ -1164,18 +1164,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   const indexBackupError = (operation: string, cwd: string) => (cause: unknown) =>
     new VcsCheckpointStorageError({ operation, cwd, stage: "publish", cause });
 
+  // Git's racy-entry check needs a copy no newer than the original.
+  const copyIndex = Effect.fnUntraced(function* (from: string, to: string) {
+    const { mtime } = yield* fileSystem.stat(from);
+    yield* fileSystem.copyFile(from, to);
+    if (Option.isNone(mtime)) return;
+    const at = Math.floor(mtime.value.getTime() / 1000);
+    yield* fileSystem.utimes(to, at, at);
+  });
+
   const backUpIndex = Effect.fn("GitVcsDriver.checkpoints.backUpIndex")(
     function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
       const { index, backup } = yield* resolveIndexBackup(input);
       yield* fileSystem.remove(backup, { force: true });
       // A repository where nothing was ever staged has no index.
-      if (!(yield* fileSystem.exists(index))) return;
-      const { mtime } = yield* fileSystem.stat(index);
-      yield* fileSystem.copyFile(index, backup);
-      if (Option.isNone(mtime)) return;
-      // Git's racy-entry check needs a copy no newer than the original.
-      const at = Math.floor(mtime.value.getTime() / 1000);
-      yield* fileSystem.utimes(backup, at, at);
+      if (yield* fileSystem.exists(index)) yield* copyIndex(index, backup);
     },
     (effect, input) =>
       Effect.mapError(effect, indexBackupError("GitVcsDriver.checkpoints.backUpIndex", input.cwd)),
@@ -1185,11 +1188,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
       const { index, backup } = yield* resolveIndexBackup(input);
       if (!(yield* fileSystem.exists(backup))) return;
-      // Hold Git's own lock, so a Git command running now is not overwritten.
+      const lock = `${index}.lock`;
+      // Write through Git's own lock, so a Git command running now is not overwritten.
       yield* Effect.acquireUseRelease(
-        fileSystem.writeFileString(`${index}.lock`, "", { flag: "wx" }),
-        () => fileSystem.rename(backup, index),
-        () => fileSystem.remove(`${index}.lock`, { force: true }).pipe(Effect.ignore),
+        fileSystem.writeFileString(lock, "", { flag: "wx" }),
+        () => copyIndex(backup, lock).pipe(Effect.andThen(fileSystem.rename(lock, index))),
+        (_, exit) =>
+          Exit.isFailure(exit)
+            ? fileSystem.remove(lock, { force: true }).pipe(Effect.ignore)
+            : Effect.void,
       );
     },
     (effect, input) =>
