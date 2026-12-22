@@ -3488,14 +3488,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       function* (input) {
         if (input.checkpointRefs.length === 0) return;
         const uniqueRefs = [...new Set(input.checkpointRefs)];
-        if (input.withIndex === true) {
-          for (const checkpointRef of uniqueRefs) {
-            yield* resolveIndexBackup({ cwd: input.cwd, checkpointRef }).pipe(
-              Effect.flatMap(({ backup }) => fileSystem.remove(backup, { force: true })),
-              Effect.ignore,
-            );
-          }
-        }
         const batchSize = 4_096;
         for (let start = 0; start < uniqueRefs.length; start += batchSize) {
           const chunk = uniqueRefs.slice(start, start + batchSize);
@@ -3518,6 +3510,16 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   allowNonZeroExit: true,
                 }),
               { discard: true },
+            );
+          }
+        }
+        if (input.withIndex === true) {
+          for (const checkpointRef of uniqueRefs) {
+            // A ref that could not be deleted is used again, so it still needs its index.
+            if (yield* checkpoints.hasCheckpointRef({ cwd: input.cwd, checkpointRef })) continue;
+            yield* resolveIndexBackup({ cwd: input.cwd, checkpointRef }).pipe(
+              Effect.flatMap(({ backup }) => fileSystem.remove(backup, { force: true })),
+              Effect.ignore,
             );
           }
         }
