@@ -11,6 +11,8 @@ import type {
   VcsCaptureCheckpointInput,
   VcsCheckpointOps,
   VcsCheckpointRange,
+  VcsDeleteCheckpointRefsInput,
+  VcsRestoreCheckpointInput,
 } from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -31,13 +33,7 @@ export interface CaptureHeadCheckpointInput {
   readonly seenAt?: number;
 }
 
-export interface RestoreCheckpointInput {
-  readonly cwd: string;
-  readonly checkpointRef: CheckpointRef;
-  readonly fallbackToHead?: boolean;
-  /** Folders below `cwd` the restore leaves as they are, as in a capture. */
-  readonly excludePaths?: ReadonlyArray<string>;
-}
+export type RestoreCheckpointInput = VcsRestoreCheckpointInput;
 
 export interface DiffCheckpointsInput {
   readonly cwd: string;
@@ -64,10 +60,7 @@ export interface ListAuthoredPathsInput {
   readonly range?: VcsCheckpointRange;
 }
 
-export interface DeleteCheckpointRefsInput {
-  readonly cwd: string;
-  readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
-}
+export type DeleteCheckpointRefsInput = VcsDeleteCheckpointRefsInput;
 
 export class CheckpointStore extends Context.Service<
   CheckpointStore,

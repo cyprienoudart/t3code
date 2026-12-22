@@ -1145,6 +1145,59 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return path.resolve(physicalCwd, gitCommonDir);
   });
 
+  // A copy of the index file keeps what a tree cannot: conflicts, intent-to-add and entry flags.
+  const resolveIndexBackup = Effect.fn("GitVcsDriver.resolveIndexBackup")(function* (input: {
+    readonly cwd: string;
+    readonly checkpointRef: string;
+  }) {
+    const result = yield* execute({
+      operation: "GitVcsDriver.checkpoints.resolveIndexBackup",
+      cwd: input.cwd,
+      args: ["rev-parse", "--git-path", "index"],
+    });
+    const physicalCwd = yield* fileSystem
+      .realPath(input.cwd)
+      .pipe(Effect.orElseSucceed(() => input.cwd));
+    const index = path.resolve(physicalCwd, result.stdout.replace(/\n$/, ""));
+    return { index, backup: `${index}.t3-${input.checkpointRef.replaceAll("/", "-")}` };
+  });
+  const indexBackupError = (operation: string, cwd: string) => (cause: unknown) =>
+    new VcsCheckpointStorageError({ operation, cwd, stage: "publish", cause });
+
+  const backUpIndex = Effect.fn("GitVcsDriver.checkpoints.backUpIndex")(
+    function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
+      const { index, backup } = yield* resolveIndexBackup(input);
+      yield* fileSystem.remove(backup, { force: true });
+      // A repository where nothing was ever staged has no index.
+      if (!(yield* fileSystem.exists(index))) return;
+      const { mtime } = yield* fileSystem.stat(index);
+      yield* fileSystem.copyFile(index, backup);
+      if (Option.isNone(mtime)) return;
+      // Git's racy-entry check needs a copy no newer than the original.
+      const at = Math.floor(mtime.value.getTime() / 1000);
+      yield* fileSystem.utimes(backup, at, at);
+    },
+    (effect, input) =>
+      Effect.mapError(effect, indexBackupError("GitVcsDriver.checkpoints.backUpIndex", input.cwd)),
+  );
+
+  /** False when the checkpoint has no backup. */
+  const putIndexBack = Effect.fn("GitVcsDriver.checkpoints.putIndexBack")(
+    function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
+      const { index, backup } = yield* resolveIndexBackup(input);
+      if (!(yield* fileSystem.exists(backup))) return false;
+      // Hold Git's own lock, so a Git command running now is not overwritten.
+      yield* Effect.acquireUseRelease(
+        fileSystem.writeFileString(`${index}.lock`, "", { flag: "wx" }),
+        () => fileSystem.rename(backup, index),
+        () => fileSystem.remove(`${index}.lock`, { force: true }).pipe(Effect.ignore),
+      );
+      return true;
+    },
+    (effect, input) =>
+      Effect.mapError(effect, indexBackupError("GitVcsDriver.checkpoints.putIndexBack", input.cwd)),
+  );
+
   // --verify prints HEAD after the paths; --quiet leaves only paths for an unborn HEAD.
   const resolveCaptureRepository = Effect.fn("GitVcsDriver.resolveCaptureRepository")(function* (
     cwd: string,
@@ -2618,7 +2671,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             submodules,
             (cwd) =>
               checkpoints
-                .captureCheckpoint({ cwd, checkpointRef: input.checkpointRef })
+                .captureCheckpoint({
+                  cwd,
+                  checkpointRef: input.checkpointRef,
+                  withIndex: input.withIndex === true,
+                })
                 .pipe(
                   Effect.catch((cause) =>
                     Effect.logWarning("submodule checkpoint capture failed", { cwd, cause }).pipe(
@@ -2645,7 +2702,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     prepareCheckpoint,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
-      capture.once(input).pipe(
+      // Backed up before the ref is published, so a checkpoint never lacks its index.
+      (input.withIndex === true ? backUpIndex(input) : Effect.void).pipe(
+        Effect.andThen(capture.once(input)),
         Effect.catchTags({
           StaleCaptureIndex: () => capture.once({ ...input, rebuildIndex: true }),
         }),
@@ -3055,7 +3114,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
       }
-      yield* resetIndex;
+      if (input.withIndex !== true || !(yield* putIndexBack(input))) yield* resetIndex;
       if (!(yield* hasGitlinks(input.cwd))) return true;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
@@ -3070,6 +3129,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   cwd,
                   checkpointRef: input.checkpointRef,
                   fallbackToHead: false,
+                  withIndex: input.withIndex === true,
                 })
                 .pipe(
                   Effect.catch((cause) =>
@@ -3427,6 +3487,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       function* (input) {
         if (input.checkpointRefs.length === 0) return;
         const uniqueRefs = [...new Set(input.checkpointRefs)];
+        if (input.withIndex === true) {
+          for (const checkpointRef of uniqueRefs) {
+            yield* resolveIndexBackup({ cwd: input.cwd, checkpointRef }).pipe(
+              Effect.flatMap(({ backup }) => fileSystem.remove(backup, { force: true })),
+              Effect.ignore,
+            );
+          }
+        }
         const batchSize = 4_096;
         for (let start = 0; start < uniqueRefs.length; start += batchSize) {
           const chunk = uniqueRefs.slice(start, start + batchSize);
@@ -3455,7 +3523,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         if (!(yield* hasGitlinks(input.cwd))) return;
         const submodules = yield* listSubmodules(input.cwd).pipe(Effect.orElseSucceed(() => []));
         for (const cwd of submodules) {
-          yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: uniqueRefs });
+          yield* checkpoints.deleteCheckpointRefs({ ...input, cwd });
         }
       },
     ),

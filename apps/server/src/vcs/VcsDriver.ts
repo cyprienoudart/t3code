@@ -20,6 +20,8 @@ export interface VcsCaptureCheckpointInput {
   readonly previousCheckpointRef?: CheckpointRef;
   /** Folders below `cwd` (relative, `/`-separated) that other checkpoints own, such as nested clones. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /** Also keeps the staging area, for a restore that asks for it. */
+  readonly withIndex?: boolean;
   /** A slow first add can prepare blobs for a future snapshot without publishing a checkpoint. */
   readonly onStagingTimeout?: (prepare: Effect.Effect<void, VcsError>) => void;
 }
@@ -60,6 +62,8 @@ export interface VcsRestoreCheckpointInput {
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /** Puts back the staging area the capture kept; a restore otherwise unstages everything. */
+  readonly withIndex?: boolean;
 }
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
@@ -92,6 +96,8 @@ export interface VcsListAuthoredPathsInput {
 export interface VcsDeleteCheckpointRefsInput {
   readonly cwd: string;
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
+  /** Set for checkpoints captured with their staging area. */
+  readonly withIndex?: boolean;
 }
 
 export interface VcsCheckpointOps {

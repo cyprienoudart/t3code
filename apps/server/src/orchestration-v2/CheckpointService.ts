@@ -994,14 +994,12 @@ export const layer: Layer.Layer<
                   cwd: target.scope.cwd,
                   checkpointRef: preRewindRef,
                 });
+                const snapshot = { ...folder, checkpointRef: preRewindRef, withIndex: true };
                 if (!kept) {
-                  yield* checkpointStore.captureCheckpoint({
-                    ...folder,
-                    checkpointRef: preRewindRef,
-                  });
+                  yield* checkpointStore.captureCheckpoint(snapshot);
                   yield* Cache.invalidate(preparationAttempts, folder.cwd);
                 }
-                snapshots.push({ ...folder, checkpointRef: preRewindRef });
+                snapshots.push(snapshot);
                 // What this process knew of the folder no longer holds.
                 repositoryStates.delete(target.scope.id);
                 const restored = yield* checkpointStore.restoreCheckpoint({
@@ -1052,6 +1050,7 @@ export const layer: Layer.Layer<
                     checkpointStore.deleteCheckpointRefs({
                       cwd: snapshot.cwd,
                       checkpointRefs: [snapshot.checkpointRef],
+                      withIndex: true,
                     }),
                   ).pipe(Effect.ignore),
                 { discard: true },
