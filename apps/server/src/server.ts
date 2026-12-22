@@ -238,6 +238,7 @@ import {
 } from "./cloud/managedTunnelStartup.ts";
 import * as CloudCliTokenManager from "./cloud/CliTokenManager.ts";
 import * as CloudCliState from "./cloud/CliState.ts";
+import * as ScheduledUpdate from "./cloud/scheduledUpdate.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -1127,7 +1128,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(
-    ServerSelfUpdate.layer.pipe(
+    ScheduledUpdate.layer.pipe(
+      Layer.provideMerge(ServerSelfUpdate.layer),
       Layer.provide(layerDesktopAppUpdate),
       Layer.provide(ServerSecretStore.layer),
     ),

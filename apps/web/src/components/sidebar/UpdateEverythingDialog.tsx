@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { restartMayCutThread } from "@t3tools/client-runtime/state/scheduled-update";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { ChevronRightIcon } from "lucide-react";
@@ -21,9 +22,6 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import { ScrollArea } from "../ui/scroll-area";
 import type { RestartingMachine, UpdateEverythingRow } from "./updateEverything.logic";
 
-const isRunning = (status: string) =>
-  status === "preparing" || status === "starting" || status === "running";
-
 const runningThreadCountAtom = Atom.family((environmentIds: string) =>
   Atom.make((get) =>
     environmentIds
@@ -33,7 +31,7 @@ const runningThreadCountAtom = Atom.family((environmentIds: string) =>
         (count, id) =>
           count +
           get(environmentThreadShells.environmentThreadsAtom(EnvironmentId.make(id))).filter(
-            (thread) => isRunning(thread.status),
+            restartMayCutThread,
           ).length,
         0,
       ),
@@ -115,7 +113,7 @@ function UpdateEverythingDialogContent({
   const stopped = useAtomValue(
     runningThreadCountAtom(
       restarts
-        .filter((machine) => !machine.continuesThreads)
+        .filter((machine) => !machine.waitsForThreads && !machine.continuesThreads)
         .map((machine) => machine.environmentId)
         .join("\n"),
     ),
@@ -123,7 +121,15 @@ function UpdateEverythingDialogContent({
   const continuing = useAtomValue(
     runningThreadCountAtom(
       restarts
-        .filter((machine) => machine.continuesThreads)
+        .filter((machine) => !machine.waitsForThreads && machine.continuesThreads)
+        .map((machine) => machine.environmentId)
+        .join("\n"),
+    ),
+  );
+  const waiting = useAtomValue(
+    runningThreadCountAtom(
+      restarts
+        .filter((machine) => machine.waitsForThreads)
         .map((machine) => machine.environmentId)
         .join("\n"),
     ),
@@ -286,37 +292,48 @@ function UpdateEverythingDialogContent({
           <p className="self-center text-sm max-sm:order-1 max-sm:text-center sm:flex-1">
             {disabledReason}
           </p>
-        ) : running > 0 ? (
+        ) : running + waiting > 0 ? (
           <p className="self-center text-muted-foreground text-sm max-sm:order-1 max-sm:text-center sm:flex-1">
-            {stopped === 0
-              ? gt`${plural(
-                  { count: running },
+            {waiting > 0
+              ? `${gt`${plural(
+                  { count: waiting },
                   {
-                    one: part`${{ count: running }} running thread will be interrupted and can resume after the restart.`,
-                    other: part`${{ count: running }} running threads will be interrupted and can resume after the restart.`,
+                    one: part`Restarts when ${{ count: waiting }} running thread finishes.`,
+                    other: part`Restarts when ${{ count: waiting }} running threads finish.`,
                   },
-                )}`
-              : continuing === 0
+                )}`}${running > 0 ? " " : ""}`
+              : null}
+            {running === 0
+              ? null
+              : stopped === 0
                 ? gt`${plural(
                     { count: running },
                     {
-                      one: part`${{ count: running }} running thread will be interrupted.`,
-                      other: part`${{ count: running }} running threads will be interrupted.`,
+                      one: part`${{ count: running }} running thread will be interrupted and can resume after the restart.`,
+                      other: part`${{ count: running }} running threads will be interrupted and can resume after the restart.`,
                     },
                   )}`
-                : `${gt`${plural(
-                    { count: running },
-                    {
-                      one: part`${{ count: running }} running thread will be interrupted.`,
-                      other: part`${{ count: running }} running threads will be interrupted.`,
-                    },
-                  )}`} ${gt`${plural(
-                    { count: continuing },
-                    {
-                      one: part`${{ count: continuing }} can resume after the restart.`,
-                      other: part`${{ count: continuing }} can resume after the restart.`,
-                    },
-                  )}`}`}
+                : continuing === 0
+                  ? gt`${plural(
+                      { count: running },
+                      {
+                        one: part`${{ count: running }} running thread will be interrupted.`,
+                        other: part`${{ count: running }} running threads will be interrupted.`,
+                      },
+                    )}`
+                  : `${gt`${plural(
+                      { count: running },
+                      {
+                        one: part`${{ count: running }} running thread will be interrupted.`,
+                        other: part`${{ count: running }} running threads will be interrupted.`,
+                      },
+                    )}`} ${gt`${plural(
+                      { count: continuing },
+                      {
+                        one: part`${{ count: continuing }} can resume after the restart.`,
+                        other: part`${{ count: continuing }} can resume after the restart.`,
+                      },
+                    )}`}`}
           </p>
         ) : null}
         <AlertDialogClose ref={cancelRef} render={<Button variant="outline" disabled={busy} />}>

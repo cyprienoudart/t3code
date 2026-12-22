@@ -30,6 +30,8 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -87,6 +89,8 @@ export class ServerRuntimeStartup extends Context.Service<
     readonly enqueueCommand: <A, E>(
       effect: Effect.Effect<A, E>,
     ) => Effect.Effect<A, E | ServerRuntimeStartupError>;
+    /** Lets running commands finish, then makes new ones wait until the scope closes. */
+    readonly pauseCommands: Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/serverRuntimeStartup") {}
 
@@ -100,6 +104,7 @@ interface CommandGate {
   readonly awaitCommandReady: Effect.Effect<void, ServerRuntimeStartupError>;
   readonly signalCommandReady: Effect.Effect<void>;
   readonly failCommandReady: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
+  readonly pauseCommands: Effect.Effect<void, never, Scope.Scope>;
   readonly enqueueCommand: <A, E>(
     effect: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | ServerRuntimeStartupError>;
@@ -111,6 +116,7 @@ const settleQueuedCommand = <A, E>(deferred: Deferred.Deferred<A, E>, exit: Exit
     : Deferred.failCause(deferred, exit.cause);
 
 export const makeCommandGate = Effect.gen(function* () {
+  const commandSlots = yield* Semaphore.make(Number.MAX_SAFE_INTEGER);
   const commandReady = yield* Deferred.make<void, ServerRuntimeStartupError>();
   const commandQueue = yield* Queue.unbounded<QueuedCommand>();
   const commandReadinessState = yield* Ref.make<CommandReadinessState>("pending");
@@ -125,7 +131,7 @@ export const makeCommandGate = Effect.gen(function* () {
   ): Effect.fn.Return<A, E | ServerRuntimeStartupError> {
     const readinessState = yield* Ref.get(commandReadinessState);
     if (readinessState === "ready") {
-      return yield* effect;
+      return yield* commandSlots.withPermits(1)(effect);
     }
     if (readinessState !== "pending") {
       return yield* readinessState;
@@ -152,6 +158,7 @@ export const makeCommandGate = Effect.gen(function* () {
       yield* Ref.set(commandReadinessState, error);
       yield* Deferred.fail(commandReady, error).pipe(Effect.orDie);
     }),
+    pauseCommands: commandSlots.takeScoped(Number.MAX_SAFE_INTEGER),
     enqueueCommand,
   } satisfies CommandGate;
 });
@@ -839,6 +846,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     awaitCommandReady: commandGate.awaitCommandReady,
     markHttpListening: Deferred.succeed(httpListening, undefined),
     enqueueCommand: commandGate.enqueueCommand,
+    pauseCommands: commandGate.pauseCommands,
   } satisfies ServerRuntimeStartup["Service"];
 });
 

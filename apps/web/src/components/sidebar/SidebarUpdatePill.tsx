@@ -8,14 +8,21 @@ import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
+import { primaryScheduledUpdateAtom, serverEnvironment } from "../../state/server";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   canCheckForUpdate,
@@ -51,10 +58,16 @@ import {
   shouldContinueDesktopUpdateCheckAnimation,
   shouldShowDesktopUpdateCheckIcon,
 } from "./DesktopUpdateStatusIcon";
+import { localServerToWaitFor } from "./localServerThreads";
+import { SidebarScheduledUpdates } from "./SidebarScheduledUpdates";
 import { SidebarUpdateReleaseNotes } from "./SidebarUpdateReleaseNotes";
 import { SidebarUpdateCapsule } from "./SidebarUpdateCapsule";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog";
-import type { UpdateEverythingRun, UpdateRunLocalState } from "./updateEverything.logic";
+import {
+  isWaitingToRestart,
+  type UpdateEverythingRun,
+  type UpdateRunLocalState,
+} from "./updateEverything.logic";
 import {
   clearSavedUpdateEverythingResult,
   saveUpdateEverythingResult,
@@ -182,11 +195,32 @@ export async function downloadLocalUpdate(
   }
 }
 
+/**
+ * True once this app is quitting to install. With threads running it hands the update to this app's
+ * server instead, which restarts both when they finish, also with this window closed.
+ */
 export async function installLocalUpdate(
   bridge: DesktopBridge,
   expectedVersion: string,
   reportError: ReportLocalUpdateError = toastUpdateError,
 ): Promise<boolean> {
+  const environmentId = localServerToWaitFor(expectedVersion);
+  if (environmentId !== null) {
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateServer,
+      { environmentId, input: { targetVersion: expectedVersion } },
+      { reportFailure: false },
+    );
+    if (result._tag === "Success") return result.value.scheduled !== true;
+    if (isAtomCommandInterrupted(result)) return false;
+    const m = await getMessages();
+    reportError(
+      m(msg("Could not install update")),
+      thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("Install failed.")),
+    );
+    return false;
+  }
   try {
     const result = await installDesktopUpdate(bridge, expectedVersion);
     if (result.completed && result.accepted) return true;
@@ -213,6 +247,10 @@ export async function confirmAndInstallLocalUpdate(
 ) {
   const version = state.downloadedVersion;
   if (!version) return;
+  if (localServerToWaitFor(version) !== null) {
+    await installLocalUpdate(bridge, version);
+    return;
+  }
   const m = await getMessages();
   try {
     const confirmed = await ensureLocalApi().dialogs.confirm(
@@ -314,7 +352,11 @@ function SidebarUpdateControl() {
     }
   }
 
-  const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
+  // This app's update installs when its server restarts, so it is not offered again meanwhile.
+  const waitsToRestart = isWaitingToRestart({
+    scheduledUpdate: useAtomValue(primaryScheduledUpdateAtom),
+  });
+  const action = state && !waitsToRestart ? resolveDesktopUpdateButtonAction(state) : "none";
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
@@ -323,6 +365,10 @@ function SidebarUpdateControl() {
     localUpdateVersion,
     undefined,
     isConfirmingEverything && action === "download",
+  );
+  const scheduledMachines = everything.machines.flatMap(
+    ({ environmentId, label, scheduledUpdate }) =>
+      scheduledUpdate == null ? [] : [{ environmentId, label, scheduledUpdate }],
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
@@ -705,6 +751,9 @@ function SidebarUpdateControl() {
     <>
       {manualVersion && state && !run ? (
         <ManualUpdateNotice version={manualVersion} channel={state.channel} />
+      ) : null}
+      {scheduledMachines.length > 0 ? (
+        <SidebarScheduledUpdates machines={scheduledMachines} />
       ) : null}
       {control}
       {confirmDialog}

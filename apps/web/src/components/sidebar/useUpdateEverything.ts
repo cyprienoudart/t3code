@@ -11,7 +11,11 @@ import { isElectron } from "~/env";
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { npmReleaseAtom } from "~/state/npmRelease";
-import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
+import {
+  environmentScheduledUpdatesAtom,
+  environmentUpdateStatesAtom,
+  serverEnvironment,
+} from "~/state/server";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
@@ -34,6 +38,7 @@ import {
   runUpdateEverything,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
+import { localServerToWaitFor } from "./localServerThreads";
 import {
   clearSavedUpdateEverythingResult,
   saveUpdateEverythingResult,
@@ -76,6 +81,7 @@ export function useUpdateEverything(
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const sessionStates = useAtomValue(environmentSessionStatesAtom(environmentIds));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
+  const scheduledUpdates = useAtomValue(environmentScheduledUpdatesAtom(environmentIds));
   const machines = environments.map((environment, index) => ({
     environmentId: environment.environmentId,
     label: environment.label,
@@ -86,6 +92,7 @@ export function useUpdateEverything(
     hostedByThisApp: isHostedByThisApp(environment),
     canMaintain: canUpdateServer(sessionStates[index]!),
     updateState: updateStates[index]!,
+    scheduledUpdate: scheduledUpdates[index]!,
   }));
   // Servers follow the registry only when this app updates in the same run, so they never move
   // ahead of it. Preview builds have no registry track. A managed fleet can install from an update
@@ -260,6 +267,7 @@ export function useUpdateEverything(
               serverOutcome.status === "failed" ? serverOutcome.message : providerFailure,
               {
                 serverUpdated: serverOutcome.status !== "failed",
+                scheduled: serverOutcome.status === "scheduled",
                 providerFailure,
               },
             );
@@ -283,7 +291,9 @@ export function useUpdateEverything(
         if (
           outcome.localVersion !== null &&
           installLocal &&
-          (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS))
+          // A countdown would name a restart that waits for this machine's threads.
+          (localServerToWaitFor(outcome.localVersion) !== null ||
+            (await waitForUpdateRestart(UPDATE_RESTART_DELAY_MS)))
         ) {
           setUpdateEverythingRun((run) => run && { ...run, phase: "installing", restartAt: null });
           const version = resolveInstallVersion

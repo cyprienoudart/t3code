@@ -227,6 +227,7 @@ it.effect(
             awaitCommandReady: Effect.void,
             markHttpListening: Effect.void,
             enqueueCommand: (effect) => effect,
+            pauseCommands: Effect.void,
           }),
         ),
         Layer.effect(

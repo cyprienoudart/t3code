@@ -71,6 +71,26 @@ reconnected ready state to distinguish commit from rollback. Desktop updates use
 (prepare token while connected, commit after receiving it) because installing stops the bundled
 backend.
 
+## Waiting for running threads
+
+The server decides when an update may restart it, so a waiting update survives a closed client and
+means the same on every one. A client asks with `waitForWork`. "Restart now" is the same request
+without it, so there is one install path to keep correct. The waiting state lives in memory: a
+server that stops for another reason has no work left to protect, and the client offers the update
+again.
+
+`KeepAwake.restartBlockers` is what a restart would cut off, which is not what keeps a machine awake.
+It counts a thread waiting on a person, since recovery never continues one, and a queued message,
+since recovery pauses the queue. Both can last, so the wait must always say what it is for and offer a
+way out; there is no deadline that would cut them off anyway.
+
+Checking for work and restarting cannot be one step. The launcher waits, then copies the database
+while the old server still runs, and people often reply as soon as a thread finishes. So the server
+stops taking client commands before its last check, and keeps them waiting until it stops. The
+connection then drops and the client still has the message. Do not start the turn and leave it to
+recovery, which would hold a follow-up message in a paused queue. Work the server starts itself, such
+as a scheduled task, is not held and recovers as after any restart.
+
 ## Recovering interrupted threads
 
 - On startup, retire effects tied to the lost process before admitting new work.

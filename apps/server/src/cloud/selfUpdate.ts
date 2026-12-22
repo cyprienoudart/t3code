@@ -375,7 +375,7 @@ export const layer = Layer.effect(ServerSelfUpdate, make()).pipe(
 
 // The update outlives client sockets; progress offers to a closed queue are ignored.
 export const updateProgressStream = (
-  selfUpdate: ServerSelfUpdate["Service"],
+  selfUpdate: Pick<ServerSelfUpdate["Service"], "update">,
   input: ServerSelfUpdateInput,
 ) =>
   Stream.callback<ServerSelfUpdateProgressEvent, ServerSelfUpdateError>((queue) => {

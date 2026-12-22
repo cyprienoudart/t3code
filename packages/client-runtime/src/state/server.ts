@@ -17,6 +17,7 @@ import {
   ServerSelfUpdateError,
   applyWorkflowRunsUpdate,
   type ServerSelfUpdateProgressEvent,
+  type ServerScheduledUpdate,
   type ServerSelfUpdateResult,
   resolveProviderInstanceEnabled,
   shouldRecommendDatabaseCompaction,
@@ -286,6 +287,8 @@ export type ServerUpdateState =
 export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
+  /** Cuts off running threads. Without it the server restarts once none would be. */
+  readonly restartNow?: boolean;
 }
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
@@ -676,6 +679,7 @@ export interface ServerUpdateRunOptions {
  */
 const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerUpdateRunOptions) {
   const { target, setState } = options;
+  const input = target.restartNow === true ? target.input : { ...target.input, waitForWork: true };
   const serializeAccept = options.serializeAccept ?? identityAccept;
   let targetVersion = target.input.targetVersion;
   let fromVersion = options.currentConfig()?.environment.serverVersion ?? targetVersion;
@@ -761,11 +765,7 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
               Stream.unwrap(
                 acceptingSession.pipe(
                   Effect.map((session) =>
-                    runStreamInSession(
-                      session,
-                      WS_METHODS.serverUpdateServerWithProgress,
-                      target.input,
-                    ),
+                    runStreamInSession(session, WS_METHODS.serverUpdateServerWithProgress, input),
                   ),
                 ),
               ),
@@ -811,7 +811,7 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
               target.environmentId,
               acceptingSession.pipe(
                 Effect.flatMap((session) =>
-                  requestInSession(session, WS_METHODS.serverUpdateServer, target.input),
+                  requestInSession(session, WS_METHODS.serverUpdateServer, input),
                 ),
               ),
             )
@@ -852,6 +852,7 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
         }
 
         targetVersion = updateResult.targetVersion;
+        if (updateResult.scheduled === true) return updateResult;
 
         currentStage = "resuming";
         yield* setState({
@@ -866,11 +867,12 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
     );
 
     // A track switch's desktop host already on its track's newest build only saved the
-    // track; nothing restarts.
+    // track; nothing restarts. A scheduled update restarts later, and the server publishes it.
     if (
-      result.method === "desktop-app" &&
-      result.desktopUpdateToken === undefined &&
-      result.targetVersion === fromVersion
+      result.scheduled === true ||
+      (result.method === "desktop-app" &&
+        result.desktopUpdateToken === undefined &&
+        result.targetVersion === fromVersion)
     ) {
       yield* setState(IDLE_SERVER_UPDATE_STATE);
       return result;
@@ -1361,6 +1363,19 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withEquality(Equal.equals),
       Atom.withLabel(`environment-data:server:legacy-thread-migration:${environmentId}`),
     ),
+  );
+  const scheduledUpdate = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:scheduled-update",
+    tag: WS_METHODS.serverGetScheduledUpdate,
+  });
+  /** The update waiting for the server's threads, or whose restart failed. */
+  const scheduledUpdateAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ServerScheduledUpdate | null =>
+      get(configValueAtom(environmentId))?.environment.capabilities.serverUpdateWaitsForWork ===
+      true
+        ? AsyncResult.getOrElse(get(scheduledUpdate({ environmentId, input: {} })), () => null)
+        : null,
+    ).pipe(Atom.withLabel(`environment-data:server:scheduled-update-value:${environmentId}`)),
   );
   const databaseStorage = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:database-storage",
@@ -1921,6 +1936,12 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverUpdateProvider,
     }),
     updateServer,
+    scheduledUpdateAtom,
+    cancelScheduledUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:cancel-scheduled-update",
+      tag: WS_METHODS.serverCancelScheduledUpdate,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     stageServerUpdate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:stage-update",
       tag: WS_METHODS.serverUpdateServer,
