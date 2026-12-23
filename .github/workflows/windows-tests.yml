@@ -24,7 +24,70 @@ permissions:
   contents: read
 
 jobs:
+  quit-proof:
+    if: inputs.package == 'quit-proof'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-8vcpu-windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - id: package_cache_path
+        shell: pwsh
+        run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.package_cache_path.outputs.path }}
+          key: windows-tests-packages-v1-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: vp install
+      - run: vp run --filter "@t3tools/desktop" ensure:electron
+      - run: vp run build:desktop
+      - name: Proof with the dev build
+        id: dev
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $exe = node -p "require('./apps/desktop/node_modules/electron')"
+          ./scripts/windows-proof/proof.ps1 -Label dev -Exe $exe -ExeArgs "dist-electron/boot.cjs"
+      - name: Build the packaged app
+        id: package
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p windows-proof-out
+          node scripts/build-desktop-artifact.ts --platform win --target dir --arch x64 --skip-build --keep-stage --output-dir release-proof --verbose 2>&1 | tail -c 60000 | tee windows-proof-out/package.log
+          find release-proof -maxdepth 3 | head -50 | tee -a windows-proof-out/package.log
+      - name: Proof with the packaged build
+        if: always()
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $exe = Get-ChildItem "$env:TEMP\t3code-desktop-win-stage-*\app\dist\win-unpacked\T3 Code*.exe" | Select-Object -First 1
+          Get-ChildItem $exe.DirectoryName, "$($exe.DirectoryName)\resources" | Format-Table Name, Length | Out-String | Tee-Object -Append windows-proof-out/package.log | Write-Host
+          Write-Host $exe.FullName
+          ./scripts/windows-proof/proof.ps1 -Label packaged -Exe $exe.FullName
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quit-proof-${{ matrix.runner }}
+          path: windows-proof-out
+          if-no-files-found: warn
+
   test:
+    if: inputs.package != 'quit-proof'
     name: Test (${{ inputs.package || 'all non-server' }})
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 45
