@@ -2059,6 +2059,20 @@ it.effect("restores a checkpoint before the first commit without staging its fil
         args: ["diff", "--cached", "--name-only"],
       });
       assert.strictEqual(staged.stdout.trim(), nested ? "outside.txt" : "");
+
+      // The folder's staging comes back, and what was staged outside it since then stays.
+      yield* runGit(cwd, ["add", "file.txt"]);
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef, withIndex: true });
+      if (nested) {
+        yield* fileSystem.writeFileString(path.join(root, "outside-later.txt"), "staged\n");
+        yield* runGit(root, ["add", "outside-later.txt"]);
+      }
+      yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, withIndex: true });
+      const index = yield* driver.execute({ operation: "test", cwd: root, args: ["ls-files"] });
+      assert.strictEqual(
+        index.stdout.trim(),
+        nested ? "nested/file.txt\noutside-later.txt\noutside.txt" : "file.txt",
+      );
     }
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

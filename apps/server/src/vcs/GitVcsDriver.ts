@@ -1185,9 +1185,43 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   );
 
   const putIndexBack = Effect.fn("GitVcsDriver.checkpoints.putIndexBack")(
-    function* (input: { readonly cwd: string; readonly checkpointRef: string }) {
+    function* (input: VcsDriver.VcsRestoreCheckpointInput) {
       const { index, backup } = yield* resolveIndexBackup(input);
       if (!(yield* fileSystem.exists(backup))) return;
+      const operation = "GitVcsDriver.checkpoints.putIndexBack";
+      // The index covers the whole repository, but a restore only changes entries in its folder.
+      const outside = [
+        [":(top)", ":(exclude)."],
+        ...(input.excludePaths ?? []).map((relativePath) => [`:(literal)${relativePath}`]),
+      ];
+      const diff = ["-c", "diff.relative=false", "diff", "--cached", "--ita-visible-in-index"];
+      const stagedOutside = (indexFile: string) =>
+        Effect.forEach(outside, (paths) =>
+          execute({
+            operation,
+            cwd: input.cwd,
+            args: [...diff, "--raw", "-z", "--", ...paths],
+            env: { GIT_INDEX_FILE: indexFile },
+            maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+            outputMode: "error",
+          }).pipe(Effect.map((result) => result.stdout)),
+        ).pipe(Effect.map((entries) => entries.join("\0")));
+      if ((yield* stagedOutside(index)) !== (yield* stagedOutside(backup))) {
+        // The user staged there since the backup, so take only the folder's entries from it.
+        const tree = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...indexConfig, "write-tree"],
+          env: { GIT_INDEX_FILE: backup },
+        });
+        const scope = [".", ...excludedPathspecs(input.excludePaths)];
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [...indexWrite, "reset", "--quiet", tree.stdout.trim(), "--", ...scope],
+        });
+        return;
+      }
       const lock = `${index}.lock`;
       // Write through Git's own lock, so a Git command running now is not overwritten.
       yield* Effect.acquireUseRelease(
@@ -1301,6 +1335,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // Checkpoints must handle existing paths beyond Windows MAX_PATH, even when
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
+  // A backed-up split index still needs the shared index these writes would otherwise expire.
+  const indexWrite = [...longPaths, "-c", "splitIndex.sharedIndexExpire=never"];
 
   // Newest first: the commit each HEAD move landed on, when, and Git's reason for it.
   const readHeadMoves = (cwd: string) =>
@@ -2931,8 +2967,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       };
       const sparseCheckout = configEnabled("core.sparsecheckout");
       const ignoreCase = configEnabled("core.ignorecase");
-      // A backed-up split index still needs the shared index these writes would otherwise expire.
-      const indexWrite = [...longPaths, "-c", "splitIndex.sharedIndexExpire=never"];
       // Restoring away the last tracked file can remove a nested workspace directory.
       const recreateWorkspace = fileSystem.makeDirectory(input.cwd, { recursive: true }).pipe(
         Effect.mapError(
