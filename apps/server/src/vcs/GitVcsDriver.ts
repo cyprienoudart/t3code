@@ -2989,6 +2989,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...indexWrite, "reset", "--quiet", "--", ...scope],
         });
       });
+      // Also when cleaning fails: the files are back by then, so the staging should be too.
+      const settleIndex = Effect.andThen(
+        resetIndex,
+        input.withIndex === true ? putIndexBack(input) : Effect.void,
+      );
       let mutationStarted = false;
       const onSpawn = () => {
         mutationStarted = true;
@@ -3125,7 +3130,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           env: { LC_ALL: "C" },
         });
         if (/^Would remove /m.test(remaining.stdout)) {
-          yield* resetIndex;
+          yield* settleIndex;
           return yield* new VcsProcessExitError({
             operation,
             command: "git clean",
@@ -3145,7 +3150,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             Effect.orElseSucceed(() => false),
           ));
         if (!emptiedWorkspace) {
-          yield* resetIndex;
+          yield* settleIndex;
           return yield* new VcsProcessExitError({
             operation,
             command: "git clean",
@@ -3155,8 +3160,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           });
         }
       }
-      yield* resetIndex;
-      if (input.withIndex === true) yield* putIndexBack(input);
+      yield* settleIndex;
       if (!(yield* hasGitlinks(input.cwd))) return true;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
