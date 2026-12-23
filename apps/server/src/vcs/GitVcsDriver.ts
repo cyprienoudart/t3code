@@ -1194,13 +1194,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         [":(top)", ":(exclude)."],
         ...(input.excludePaths ?? []).map((relativePath) => [`:(literal)${relativePath}`]),
       ];
-      const diff = ["-c", "diff.relative=false", "diff", "--cached", "--ita-visible-in-index"];
+      const diff = ["-c", "diff.relative=false", "diff", "--cached", "--ignore-submodules=none"];
       const stagedOutside = (indexFile: string) =>
         Effect.forEach(outside, (paths) =>
           execute({
             operation,
             cwd: input.cwd,
-            args: [...diff, "--raw", "-z", "--", ...paths],
+            args: [...diff, "--ita-visible-in-index", "--raw", "-z", "--", ...paths],
             env: { GIT_INDEX_FILE: indexFile },
             maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
             outputMode: "error",
